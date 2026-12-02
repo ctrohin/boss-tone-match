@@ -40,8 +40,8 @@ class TrialResult:
 
 @dataclass
 class OptimizeConfig:
-    stage1_evals: int = 10
-    stage2_evals: int = 8
+    stage1_evals: int = 30
+    stage2_evals: int = 20
     patience: int = 5
     epsilon: float = 1e-4
     sigma0: float = 0.28

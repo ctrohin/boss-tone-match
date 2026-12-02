@@ -38,8 +38,9 @@ class PatchDetectionScreen(QWidget):
         root.addWidget(QLabel("Patch Detection", objectName="SectionTitle"))
         detect_intro = QLabel(
             "With your ballpark patch on GX temporary memory, we read the FX "
-            "chain to map OD, amp, PEQ, and GEQ slots. Detection runs when you "
-            "open this step; use Detect again after you change the patch."
+            "chain to map OD, amp, PEQ, and GEQ slots. At least one EQ block "
+            "(PEQ or GEQ) is required before you can continue. Detection runs "
+            "when you open this step; use Detect again after you change the patch."
         )
         detect_intro.setWordWrap(True)
         root.addWidget(detect_intro)
@@ -156,6 +157,14 @@ class PatchDetectionScreen(QWidget):
             return (
                 False,
                 "Map an AIRD Preamp slot (required). Run Detect or set slots manually.",
+            )
+
+        eq_roles = ("peq1", "peq2", "geq")
+        if not any(slot_map.get(role) for role in eq_roles):
+            return (
+                False,
+                "Map at least one EQ block (Parametric EQ 1, Parametric EQ 2, "
+                "or Graphic EQ). Optimization needs an EQ in the patch for stage 2.",
             )
 
         schema.slot_map = slot_map

@@ -56,8 +56,8 @@ class BallparkToneScreen(QWidget):
 
         form = QFormLayout()
         self.di_label = QLabel(
-            "If you skip a custom DI, the app uses a fixed 16-tone palette: "
-            "open strings plus 12th-fret notes on an 8-string (F#–E)."
+            "If you skip a custom DI, the app uses a 32-tone palette: each "
+            "8-string note at open, 5th, 7th, and 12th frets (F#–E)."
         )
         self.di_label.setWordWrap(True)
         di_btn = QPushButton("Load custom dry DI…")
@@ -95,10 +95,10 @@ class BallparkToneScreen(QWidget):
         if not self.session.custom_di:
             audio = build_eight_string_di_palette(self.session.sample_rate)
             pal_s = palette_duration_s(self.session.sample_rate)
-            self.session.di_path = "(8-string 16-tone DI palette)"
+            self.session.di_path = "(8-string 32-tone DI palette)"
             self.session.di_audio = audio
             self.di_label.setText(
-                f"16-tone palette ({pal_s:.1f} s): "
+                f"32-tone palette ({pal_s:.1f} s): "
                 + ", ".join(EIGHT_STRING_LABELS[:4])
                 + ", …"
             )

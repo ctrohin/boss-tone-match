@@ -111,8 +111,8 @@ class OptimizeWorker(QObject):
             if not self.session.simulate:
                 audio.resolve_channel_counts()
             cfg = OptimizeConfig(
-                stage1_evals=12 if self.session.simulate else 10,
-                stage2_evals=6 if self.session.simulate else 8,
+                stage1_evals=30,
+                stage2_evals=20,
                 patience=6 if self.session.simulate else 5,
                 popsize=4,
                 max_loop_seconds=4.0 if self.session.simulate else 5.0,
@@ -283,8 +283,8 @@ class OptimizeScreen(QWidget):
         self.best_curve.setData([], [])
 
         cfg = OptimizeConfig(
-            stage1_evals=12 if self.session.simulate else 10,
-            stage2_evals=6 if self.session.simulate else 8,
+            stage1_evals=30,
+            stage2_evals=20,
             patience=6 if self.session.simulate else 5,
             popsize=4,
             max_loop_seconds=4.0 if self.session.simulate else 5.0,
