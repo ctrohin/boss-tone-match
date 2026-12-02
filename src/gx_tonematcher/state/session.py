@@ -28,6 +28,7 @@ class SessionState:
 
     di_path: str | None = None
     di_audio: np.ndarray | None = None
+    custom_di: bool = False
 
     schema: ParameterSchema | None = None
     starting_values: dict[str, float] = field(default_factory=dict)

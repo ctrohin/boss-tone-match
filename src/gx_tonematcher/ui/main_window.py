@@ -7,17 +7,13 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QStatusBar,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from gx_tonematcher.state.session import SessionState
-from gx_tonematcher.ui.screens.optimize import OptimizeScreen
-from gx_tonematcher.ui.screens.review import ReviewScreen
-from gx_tonematcher.ui.screens.setup import SetupScreen
-from gx_tonematcher.ui.screens.tone_setup import ToneSetupScreen
 from gx_tonematcher.ui.theme import APP_STYLE
+from gx_tonematcher.ui.wizard import WizardWidget
 
 
 class MainWindow(QMainWindow):
@@ -44,24 +40,17 @@ class MainWindow(QMainWindow):
         header.addStretch()
         layout.addLayout(header)
 
-        self.tabs = QTabWidget()
-        self.setup = SetupScreen(self.session)
-        self.tone = ToneSetupScreen(self.session)
-        self.optimize = OptimizeScreen(self.session)
-        self.review = ReviewScreen(self.session)
-        self.tabs.addTab(self.setup, "1. Setup & Calibration")
-        self.tabs.addTab(self.tone, "2. Tone & Patch")
-        self.tabs.addTab(self.optimize, "3. Optimize")
-        self.tabs.addTab(self.review, "4. Review & Export")
-        layout.addWidget(self.tabs)
-
-        self.setup.calibrated.connect(
-            lambda: self.statusBar().showMessage(
-                f"Latency calibrated: {self.session.latency_ms:.1f} ms", 5000
-            )
-        )
-        self.tone.ready.connect(lambda: self.tabs.setCurrentWidget(self.optimize))
-        self.optimize.completed.connect(lambda: self.tabs.setCurrentWidget(self.review))
+        self.wizard = WizardWidget(self.session)
+        layout.addWidget(self.wizard, stretch=1)
+        self.wizard.setup.calibrated.connect(self._on_latency_calibrated)
 
         self.setStatusBar(QStatusBar())
-        self.statusBar().showMessage("Ready — enable Simulate on Setup if no hardware is connected.")
+        self.statusBar().showMessage(
+            "Wizard: Setup → Target tone → Ballpark → Patch detect → Optimize → Review. "
+            "Enable Simulate on step 1 if no hardware is connected."
+        )
+
+    def _on_latency_calibrated(self) -> None:
+        self.statusBar().showMessage(
+            f"Latency calibrated: {self.session.latency_ms:.1f} ms", 5000
+        )

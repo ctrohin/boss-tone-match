@@ -176,6 +176,7 @@ class AudioSession:
         return wet
 
     def play(self, audio: np.ndarray) -> None:
+        """Play out through the GX-linked output device (closed-loop / DI feed)."""
         audio = np.asarray(audio, dtype=np.float32)
         if audio.ndim == 1:
             audio = audio.reshape(-1, 1)
@@ -195,6 +196,35 @@ class AudioSession:
             device=self.output_device,
             blocking=True,
         )
+
+    def play_audition(self, audio: np.ndarray, *, blocking: bool = True) -> None:
+        """Play to default PC speakers for A/B listening (not GX DRY/USB out)."""
+        mono = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if self.simulate:
+            duration = len(mono) / self.sample_rate
+            sd.sleep(int(max(1, duration * 1000)))
+            return
+        _, def_out = _default_io_indices()
+        if def_out is None or def_out < 0:
+            raise RuntimeError(
+                "No default audio output device. Choose speakers in Windows sound settings."
+            )
+        out_info = sd.query_devices(def_out)
+        max_ch = int(out_info.get("max_output_channels", 1))
+        channels = 2 if max_ch >= 2 else 1
+        if channels > 1:
+            buf = np.repeat(mono.reshape(-1, 1), channels, axis=1)
+        else:
+            buf = mono.reshape(-1, 1)
+        sd.play(
+            buf,
+            samplerate=self.sample_rate,
+            device=def_out,
+            blocking=blocking,
+        )
+        if not blocking:
+            return
+        sd.wait()
 
 
 def align_capture(

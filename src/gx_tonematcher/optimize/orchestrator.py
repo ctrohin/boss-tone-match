@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -20,6 +21,10 @@ log = logging.getLogger(__name__)
 ProgressCallback = Callable[["TrialResult"], None]
 
 
+class OptimizationCancelled(Exception):
+    """Raised when the user stops the run mid-trial."""
+
+
 @dataclass
 class TrialResult:
     iteration: int
@@ -35,13 +40,18 @@ class TrialResult:
 
 @dataclass
 class OptimizeConfig:
-    stage1_evals: int = 50
-    stage2_evals: int = 40
-    patience: int = 20
+    stage1_evals: int = 10
+    stage2_evals: int = 8
+    patience: int = 5
     epsilon: float = 1e-4
-    sigma0: float = 0.25
+    sigma0: float = 0.28
     seed: int = 42
-    popsize: int = 8
+    popsize: int = 4
+    max_loop_seconds: float = 5.0
+
+    def eval_budget(self) -> int:
+        """Closed-loop play/record cycles: baseline + both stages + final verify."""
+        return 1 + self.stage1_evals + self.stage2_evals + 1
 
 
 @dataclass
@@ -66,6 +76,7 @@ class OptimizationOrchestrator:
         latency_samples: int,
         starting_values: dict[str, float] | None = None,
         config: OptimizeConfig | None = None,
+        abort_event: threading.Event | None = None,
     ) -> None:
         self.schema = schema
         self.midi = midi
@@ -77,9 +88,17 @@ class OptimizationOrchestrator:
         self.starting_values = starting_values or self._defaults()
         self._cancel = False
         self._pause = False
+        self._abort_event = abort_event
 
     def request_cancel(self) -> None:
         self._cancel = True
+        if self._abort_event is not None:
+            self._abort_event.set()
+
+    def _should_stop(self) -> bool:
+        return self._cancel or (
+            self._abort_event is not None and self._abort_event.is_set()
+        )
 
     def set_paused(self, paused: bool) -> None:
         self._pause = paused
@@ -94,12 +113,19 @@ class OptimizationOrchestrator:
         return values
 
     def _wait_if_paused(self) -> None:
-        while self._pause and not self._cancel:
+        while self._pause and not self._should_stop():
             time.sleep(0.05)
 
     def apply_values(self, values: dict[str, float], *, settle: bool = True) -> None:
+        if self._should_stop():
+            raise OptimizationCancelled()
         updates = self.schema.build_dt1_updates(values)
-        self.midi.write_many(updates, settle=settle)
+        total = len(updates)
+        for i, (addr, data) in enumerate(updates):
+            if self._should_stop():
+                raise OptimizationCancelled()
+            last = i == total - 1
+            self.midi.send_dt1(addr, data, settle=last and settle)
 
     def _unit_to_values(
         self, x: np.ndarray, params: list[ParameterDef], base: dict[str, float]
@@ -111,7 +137,11 @@ class OptimizationOrchestrator:
         return candidate
 
     def evaluate(self, values: dict[str, float]) -> tuple[float, TrialResult]:
+        if self._should_stop():
+            raise OptimizationCancelled()
         self.apply_values(values, settle=True)
+        if self._should_stop():
+            raise OptimizationCancelled()
         if self.audio.simulate:
             # Hidden "target" amp settings for offline demos (not used on hardware).
             self.audio.sim_gain_db = (values.get("amp.gain", 50.0) - 62.0) * 0.05
@@ -137,11 +167,18 @@ class OptimizationOrchestrator:
                 float(values.get("drive.drive", 50.0)) - 50.0
             ) * 0.03
 
-        capture = self.audio.play_record(
-            self.dry,
-            latency_samples=self.latency_samples,
-            pad_samples=int(0.05 * self.audio.sample_rate),
-        )
+        try:
+            capture = self.audio.play_record(
+                self.dry,
+                latency_samples=self.latency_samples,
+                pad_samples=int(0.05 * self.audio.sample_rate),
+            )
+        except Exception as exc:  # noqa: BLE001
+            if self._should_stop():
+                raise OptimizationCancelled() from exc
+            raise
+        if self._should_stop():
+            raise OptimizationCancelled()
         aligned = align_capture(capture.wet, len(self.dry), self.latency_samples)
         breakdown = compute_loss(aligned, self.target, self.audio.sample_rate)
         trial = TrialResult(
@@ -192,18 +229,21 @@ class OptimizationOrchestrator:
 
         no_improve = 0
         evals = 0
-        while evals < max_evals and not es.stop() and not self._cancel:
+        while evals < max_evals and not es.stop() and not self._should_stop():
             self._wait_if_paused()
-            if self._cancel:
+            if self._should_stop():
                 break
             solutions = es.ask()
             losses = []
             for x in solutions:
-                if evals >= max_evals or self._cancel:
+                if evals >= max_evals or self._should_stop():
                     break
                 self._wait_if_paused()
                 candidate = self._unit_to_values(np.asarray(x), params, best_values)
-                loss, trial = self.evaluate(candidate)
+                try:
+                    loss, trial = self.evaluate(candidate)
+                except OptimizationCancelled:
+                    break
                 evals += 1
                 global_iter += 1
                 losses.append(loss)
@@ -224,6 +264,8 @@ class OptimizationOrchestrator:
                 if no_improve >= self.config.patience:
                     log.info("Stage %s early stop (patience)", stage)
                     return best_values, best_loss, global_iter
+            if self._should_stop():
+                break
             if losses:
                 # Pad if we broke early mid-population
                 while len(losses) < len(solutions):
@@ -233,12 +275,27 @@ class OptimizationOrchestrator:
 
     def run(self, on_progress: ProgressCallback | None = None) -> OptimizeResult:
         self._cancel = False
+        if self._abort_event is not None:
+            # Caller clears before run; keep orchestrator flag in sync when set mid-flight
+            if self._abort_event.is_set():
+                self._cancel = True
         history: list[TrialResult] = []
         best_values = dict(self.starting_values)
         t0 = time.perf_counter()
         global_iter = 0
+        best_loss = float("inf")
 
-        loss0, trial0 = self.evaluate(self.starting_values)
+        try:
+            loss0, trial0 = self.evaluate(self.starting_values)
+        except OptimizationCancelled:
+            return OptimizeResult(
+                best_values=best_values,
+                best_loss=best_loss,
+                history=history,
+                starting_values=dict(self.starting_values),
+                verified_loss=None,
+                cancelled=True,
+            )
         best_loss = loss0
         trial0.iteration = 0
         trial0.stage = 0
@@ -252,7 +309,7 @@ class OptimizationOrchestrator:
             (1, self.config.stage1_evals),
             (2, self.config.stage2_evals),
         ):
-            if self._cancel:
+            if self._should_stop():
                 break
             best_values, best_loss, global_iter = self._run_stage(
                 stage,
@@ -266,8 +323,15 @@ class OptimizationOrchestrator:
             )
 
         verified = None
-        if not self._cancel:
-            verified, _ = self.evaluate(best_values)
+        if not self._should_stop():
+            verified, trial_v = self.evaluate(best_values)
+            trial_v.iteration = global_iter + 1
+            trial_v.stage = 3
+            trial_v.best_loss = best_loss
+            trial_v.elapsed_s = time.perf_counter() - t0
+            history.append(trial_v)
+            if on_progress:
+                on_progress(trial_v)
             self.apply_values(best_values, settle=True)
 
         return OptimizeResult(
@@ -276,5 +340,5 @@ class OptimizationOrchestrator:
             history=history,
             starting_values=dict(self.starting_values),
             verified_loss=verified,
-            cancelled=self._cancel,
+            cancelled=self._should_stop(),
         )

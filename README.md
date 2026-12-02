@@ -39,13 +39,16 @@ pip install -e ".[dev]"
 python -m gx_tonematcher
 ```
 
-### First-run workflow
+### First-run workflow (wizard)
 
-1. **Setup & Calibration** — pick MIDI/audio devices (or enable Simulate), run **Calibrate Latency**.
-2. **Tone & Patch** — load target WAV (or use synthetic), confirm DI, click **Detect from GX Patch** (or map slots manually) for OD/Distortion · AIRD Preamp · PEQ×2 · GEQ, unlock groups.
-3. Put your ballpark patch on the GX **temporary** memory; mute the physical guitar input.
-4. **Optimize** — Start. Watch loss / best loss. Pause or Stop anytime (best-so-far is kept).
-5. **Review & Export** — A/B audition, apply best to temp RAM, export JSON report.
+Use **Back** / **Next** at the bottom of the window:
+
+1. **Setup & Calibration** — MIDI/audio (or Simulate), **Calibrate Latency**, then **Next**.
+2. **Target tone** — upload an isolated-guitar WAV or MP3 (required); set the evaluation window, then **Next**.
+3. **Ballpark tone** — load your GX temp patch (OD · amp · 2×PEQ · GEQ only; mute guitar in), match any time-based FX heard on the target, optional custom DI, then **Next**.
+4. **Patch detection** — auto-scans on entry; use **Detect** after patch changes; confirm slot map and unlocked groups, then **Next**.
+5. **Optimize** — **Start**, then **Continue to Review** when done.
+6. **Review & Export** — A/B, apply to temp RAM, export report, **Finish**.
 
 ## Architecture
 

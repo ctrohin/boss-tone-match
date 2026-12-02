@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import QObject, QThread, Signal
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
@@ -20,10 +21,29 @@ from gx_tonematcher.midi.device import DeviceConfig, GxMidiDevice
 from gx_tonematcher.state.session import SessionState
 
 
+class _PlaybackWorker(QObject):
+    finished = Signal()
+    failed = Signal(str)
+
+    def __init__(self, action) -> None:
+        super().__init__()
+        self._action = action
+
+    def run(self) -> None:
+        try:
+            self._action()
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(str(exc))
+        finally:
+            self.finished.emit()
+
+
 class ReviewScreen(QWidget):
     def __init__(self, session: SessionState, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.session = session
+        self._play_buttons: list[QPushButton] = []
+        self._play_thread: QThread | None = None
         self._build()
 
     def _build(self) -> None:
@@ -31,8 +51,9 @@ class ReviewScreen(QWidget):
         root.addWidget(QLabel("Review & Export", objectName="SectionTitle"))
         root.addWidget(
             QLabel(
-                "Audition Target / Starting Ballpark / Best Match, apply best params to "
-                "temporary RAM, and export a reproducibility report."
+                "Audition Target (your speakers only), Ballpark, and Best Match "
+                "(latter two run one GX capture then play on speakers). "
+                "Apply best params to temporary RAM, or export a report."
             )
         )
 
@@ -49,6 +70,7 @@ class ReviewScreen(QWidget):
             btn = QPushButton(label)
             btn.setObjectName("Secondary")
             btn.clicked.connect(slot)
+            self._play_buttons.append(btn)
             row.addWidget(btn)
         root.addLayout(row)
 
@@ -96,11 +118,53 @@ class ReviewScreen(QWidget):
             simulate=self.session.simulate,
         )
 
+    def _playback_busy(self) -> bool:
+        return self._play_thread is not None and self._play_thread.isRunning()
+
+    def _set_playback_enabled(self, enabled: bool) -> None:
+        for btn in self._play_buttons:
+            btn.setEnabled(enabled)
+
+    def _run_playback(self, title: str, action) -> None:
+        if self._playback_busy():
+            QMessageBox.information(
+                self,
+                title,
+                "Playback is already running. Wait for it to finish.",
+            )
+            return
+        self._set_playback_enabled(False)
+        thread = QThread()
+        worker = _PlaybackWorker(action)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(
+            lambda msg: QMessageBox.critical(self, f"{title} failed", msg)
+        )
+        worker.finished.connect(self._on_playback_finished)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(self._clear_play_thread)
+        self._play_thread = thread
+        thread.start()
+
+    def _on_playback_finished(self) -> None:
+        self._set_playback_enabled(True)
+
+    def _clear_play_thread(self) -> None:
+        if self._play_thread is not None:
+            self._play_thread.deleteLater()
+            self._play_thread = None
+
     def play_target(self) -> None:
         if self.session.target_audio is None:
             QMessageBox.warning(self, "Missing", "No target audio loaded.")
             return
-        self._audio().play(self.session.target_audio)
+
+        def action() -> None:
+            self._audio().play_audition(self.session.target_audio)
+
+        self._run_playback("Play Target", action)
 
     def _capture_with_values(self, values: dict[str, float]):
         if self.session.schema is None or self.session.di_audio is None:
@@ -129,22 +193,22 @@ class ReviewScreen(QWidget):
         return aligned
 
     def play_ballpark(self) -> None:
-        try:
+        def action() -> None:
             if self.session.ballpark_capture is None:
                 self.session.ballpark_capture = self._capture_with_values(
                     self.session.starting_values
                 )
-            self._audio().play(self.session.ballpark_capture)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "Playback failed", str(exc))
+            self._audio().play_audition(self.session.ballpark_capture)
+
+        self._run_playback("Play Ballpark", action)
 
     def play_best(self) -> None:
-        try:
+        def action() -> None:
             values = self.session.best_values or self.session.starting_values
             self.session.best_capture = self._capture_with_values(values)
-            self._audio().play(self.session.best_capture)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "Playback failed", str(exc))
+            self._audio().play_audition(self.session.best_capture)
+
+        self._run_playback("Play Best Match", action)
 
     def apply_best(self) -> None:
         if not self.session.best_values or self.session.schema is None:
